@@ -30,6 +30,8 @@ func Load() (*Config, error) {
 		"MEILISEARCH_MASTER_KEY",
 		"PASETO_SECRET_KEY",
 		"GOOGLE_CLIENT_ID",
+		"FCM_PROJECT_ID",
+		"GOOGLE_APPLICATION_CREDENTIALS",
 	}
 	for _, key := range envKeys {
 		if err := v.BindEnv(key); err != nil {
