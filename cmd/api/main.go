@@ -21,8 +21,11 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/doguhan/phone-app/internal/config"
+	"github.com/doguhan/phone-app/internal/search"
+	"github.com/doguhan/phone-app/internal/srs"
 	"github.com/doguhan/phone-app/internal/user"
 	"github.com/doguhan/phone-app/migrations"
+	"github.com/doguhan/phone-app/pkg/fsrs"
 )
 
 func main() {
@@ -90,6 +93,19 @@ func main() {
 	userSvc := user.NewService(userRepo, tokenManager, googleVerifier)
 	userHandler := user.NewHandler(userSvc, tokenManager)
 
+	fsrsScheduler := fsrs.NewScheduler(0.9)
+	dueQueue := srs.NewRedisDueQueue(rdb)
+	srsRepo := srs.NewPostgresRepository(pool)
+	srsSvc := srs.NewService(srsRepo, dueQueue, fsrsScheduler)
+	srsHandler := srs.NewHandler(srsSvc, tokenManager)
+
+	meiliClient := search.NewClient(cfg.MeilisearchURL, cfg.MeilisearchKey)
+	defer meiliClient.Close()
+	searcher := search.NewMeiliSearcher(meiliClient, pool)
+	lookupRepo := search.NewPostgresLookupRepository(pool)
+	analyzer := search.NewTextAnalyzer(lookupRepo)
+	searchHandler := search.NewHandler(searcher, analyzer, tokenManager)
+
 	router := chi.NewRouter()
 	router.Use(middleware.RequestID)
 	router.Use(middleware.RealIP)
@@ -100,6 +116,8 @@ func main() {
 	router.Get("/health", healthHandler(pool, rdb))
 	router.Route("/v1", func(r chi.Router) {
 		userHandler.RegisterRoutes(r)
+		srsHandler.RegisterRoutes(r)
+		searchHandler.RegisterRoutes(r)
 	})
 
 	srv := &http.Server{
