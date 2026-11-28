@@ -1,0 +1,139 @@
+### phone-app API - REST Client / IntelliJ HTTP Client
+### VS Code için REST Client eklentisiyle veya JetBrains HTTP Client ile çalışır.
+### Önce README'deki servisleri başlat; Google ID token gerektiren login için
+### gerçek bir Google ID token'ı aşağıdaki değişkene elle gir.
+
+@baseUrl = http://localhost:8080
+@accessToken = BURAYA_ACCESS_TOKEN
+@refreshToken = BURAYA_REFRESH_TOKEN
+@deckId = BURAYA_DECK_UUID
+@cardId = BURAYA_CARD_UUID
+@entryId = BURAYA_DICTIONARY_ENTRY_UUID
+
+### 0. Sağlık kontrolü (PostgreSQL ve Redis)
+GET {{baseUrl}}/health
+Accept: application/json
+
+### 1. Google ile giriş / kullanıcıyı oluşturma
+### Google OAuth akışından alınmış ID token gerekir. Sahte token kabul edilmez.
+POST {{baseUrl}}/v1/auth/google
+Content-Type: application/json
+
+{
+  "id_token": "GOOGLE_ID_TOKEN"
+}
+
+### 2. Profilimi getir (Bearer access token)
+GET {{baseUrl}}/v1/me
+Authorization: Bearer {{accessToken}}
+Accept: application/json
+
+### 3. Profil tercihlerini güncelle
+### PUT tüm alanları bekler. target_jlpt null veya 1..5, timezone IANA olmalı.
+PUT {{baseUrl}}/v1/me
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "display_name": "Japonca Öğrencisi",
+  "timezone": "Europe/Istanbul",
+  "target_jlpt": 5,
+  "daily_new_cards": 20,
+  "notify_enabled": false,
+  "notify_hour": 20
+}
+
+### 4. Access token süresi dolunca refresh token'ı yenile
+### Dönen refresh_token eskisini geçersiz kılar; sonraki istekte yenisini kullan.
+POST {{baseUrl}}/v1/auth/refresh
+Content-Type: application/json
+
+{
+  "refresh_token": "{{refreshToken}}"
+}
+
+### 5. Oturumu kapat (refresh token revoke edilir)
+DELETE {{baseUrl}}/v1/auth/logout
+Content-Type: application/json
+
+{
+  "refresh_token": "{{refreshToken}}"
+}
+
+### 6. Sözlükte ara (q zorunlu; jlpt 1..5, common boolean, limit)
+### Arama Japonca, İngilizce anlam veya romaji sorgularını destekler.
+GET {{baseUrl}}/v1/dictionary/search?q=neko&jlpt=5&common=true&limit=20
+Accept: application/json
+
+### 7. Sözlük kaydını ID ile getir (ID arama yanıtından alınır)
+GET {{baseUrl}}/v1/dictionary/{{entryId}}
+Accept: application/json
+
+### 8. Japonca metni çözümle (kimlik doğrulama gerekir)
+POST {{baseUrl}}/v1/analyze
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "text": "私は日本語を勉強しています。"
+}
+
+### 9. Yeni deste oluştur
+POST {{baseUrl}}/v1/decks
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "name": "JLPT N5",
+  "description": "Temel Japonca kelimeler",
+  "is_public": false
+}
+
+### 10. Destelerimi listele (oluşturulan deck.id değerini @deckId'ye koy)
+GET {{baseUrl}}/v1/decks
+Authorization: Bearer {{accessToken}}
+Accept: application/json
+
+### 11. Deste içine kart ekle
+POST {{baseUrl}}/v1/decks/{{deckId}}/cards
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "front": "猫",
+  "back": "ねこ — kedi",
+  "media_url": null
+}
+
+### 12. Destedeki kartları listele
+GET {{baseUrl}}/v1/decks/{{deckId}}/cards
+Authorization: Bearer {{accessToken}}
+Accept: application/json
+
+### 13. Çalışma sırasındaki zamanı gelen kartlar (limit varsayılan 50, en çok 200)
+GET {{baseUrl}}/v1/study/due?limit=50
+Authorization: Bearer {{accessToken}}
+Accept: application/json
+
+### 14. Bir kartı değerlendir (rating: 1=Again, 2=Hard, 3=Good, 4=Easy)
+### card_id değerini /study/due cevabından al. reviewed_at isteğe bağlı RFC3339.
+POST {{baseUrl}}/v1/study/review
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "card_id": "{{cardId}}",
+  "rating": 3,
+  "duration_ms": 4200
+}
+
+### 15. Haftalık liderlik tablosu
+GET {{baseUrl}}/v1/leaderboard/weekly
+Authorization: Bearer {{accessToken}}
+Accept: application/json
+
+### 16. Kendi seri (streak) bilgim
+GET {{baseUrl}}/v1/me/streak
+Authorization: Bearer {{accessToken}}
+Accept: application/json
+
