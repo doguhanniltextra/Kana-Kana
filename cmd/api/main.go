@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,9 +16,13 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/doguhan/phone-app/internal/config"
+	"github.com/doguhan/phone-app/internal/user"
+	"github.com/doguhan/phone-app/migrations"
 )
 
 func main() {
@@ -44,7 +49,11 @@ func main() {
 	defer pool.Close()
 
 	if *migrateOnly {
-		slog.Info("migrations flag set; migration runner will be wired in Task 1.2")
+		if err := runMigrations(pool); err != nil {
+			slog.Error("failed to run migrations", "error", err)
+			os.Exit(1)
+		}
+		slog.Info("migrations completed successfully")
 		return
 	}
 
@@ -59,10 +68,39 @@ func main() {
 		}
 	}()
 
+	tokenManager, err := user.NewTokenManager(cfg.PasetoSecretKey)
+	if err != nil {
+		slog.Error("failed to init token manager", "error", err)
+		os.Exit(1)
+	}
+
+	var googleVerifier user.GoogleVerifier
+	if cfg.GoogleClientID != "" {
+		gv, err := user.NewOIDCGoogleVerifier(ctx, cfg.GoogleClientID)
+		if err != nil {
+			slog.Error("failed to init google oidc verifier", "error", err)
+			os.Exit(1)
+		}
+		googleVerifier = gv
+	} else {
+		slog.Warn("GOOGLE_CLIENT_ID is not set; /v1/auth/google will reject tokens")
+	}
+
+	userRepo := user.NewPostgresRepository(pool)
+	userSvc := user.NewService(userRepo, tokenManager, googleVerifier)
+	userHandler := user.NewHandler(userSvc, tokenManager, cfg.AppEnv == "development")
+
 	router := chi.NewRouter()
 	router.Use(middleware.RequestID)
 	router.Use(middleware.RealIP)
+	router.Use(middleware.Logger)
 	router.Use(middleware.Recoverer)
+	router.Use(middleware.Timeout(30 * time.Second))
+
+	router.Get("/health", healthHandler(pool, rdb))
+	router.Route("/v1", func(r chi.Router) {
+		userHandler.RegisterRoutes(r)
+	})
 
 	srv := &http.Server{
 		Addr:         ":" + cfg.AppPort,
@@ -130,4 +168,51 @@ func connectRedis(ctx context.Context, redisURL string) (*redis.Client, error) {
 		return nil, fmt.Errorf("ping redis: %w", err)
 	}
 	return rdb, nil
+}
+
+func runMigrations(pool *pgxpool.Pool) error {
+	db := stdlib.OpenDBFromPool(pool)
+	defer func() {
+		_ = db.Close()
+	}()
+
+	goose.SetBaseFS(migrations.FS)
+	if err := goose.SetDialect("postgres"); err != nil {
+		return fmt.Errorf("set dialect: %w", err)
+	}
+	if err := goose.Up(db, "."); err != nil {
+		return fmt.Errorf("goose up: %w", err)
+	}
+	return nil
+}
+
+func healthHandler(pool *pgxpool.Pool, rdb *redis.Client) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		pingCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+
+		dbStatus := "ok"
+		redisStatus := "ok"
+		overallStatus := "ok"
+		httpCode := http.StatusOK
+
+		if err := pool.Ping(pingCtx); err != nil {
+			dbStatus = "error"
+			overallStatus = "degraded"
+			httpCode = http.StatusServiceUnavailable
+		}
+		if err := rdb.Ping(pingCtx).Err(); err != nil {
+			redisStatus = "error"
+			overallStatus = "degraded"
+			httpCode = http.StatusServiceUnavailable
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(httpCode)
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"status": overallStatus,
+			"db":     dbStatus,
+			"redis":  redisStatus,
+		})
+	}
 }
