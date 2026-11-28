@@ -88,7 +88,7 @@ func main() {
 
 	userRepo := user.NewPostgresRepository(pool)
 	userSvc := user.NewService(userRepo, tokenManager, googleVerifier)
-	userHandler := user.NewHandler(userSvc, tokenManager, cfg.AppEnv == "development")
+	userHandler := user.NewHandler(userSvc, tokenManager)
 
 	router := chi.NewRouter()
 	router.Use(middleware.RequestID)

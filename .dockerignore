@@ -1,0 +1,5 @@
+.git
+.agents
+.env
+client_secret*.json
+*.md

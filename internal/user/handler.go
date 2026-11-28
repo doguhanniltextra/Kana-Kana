@@ -10,53 +10,29 @@ import (
 
 // Handler exposes HTTP endpoints for authentication and user profile management.
 type Handler struct {
-	service       *Service
-	tokenManager  *TokenManager
-	allowDevLogin bool
+	service      *Service
+	tokenManager *TokenManager
 }
 
 // NewHandler creates a new user HTTP Handler.
-func NewHandler(service *Service, tokenManager *TokenManager, allowDevLogin bool) *Handler {
+func NewHandler(service *Service, tokenManager *TokenManager) *Handler {
 	return &Handler{
-		service:       service,
-		tokenManager:  tokenManager,
-		allowDevLogin: allowDevLogin,
+		service:      service,
+		tokenManager: tokenManager,
 	}
 }
 
 // RegisterRoutes mounts user auth and profile endpoints onto the given router.
 func (h *Handler) RegisterRoutes(r chi.Router) {
-	r.Post("/auth/google", h.googleLogin)
-	if h.allowDevLogin {
-		r.Post("/auth/dev-login", h.devLogin)
-	}
-	r.Post("/auth/refresh", h.refresh)
-	r.Delete("/auth/logout", h.logout)
+	r.Post(EndpointAuthGoogle, h.googleLogin)
+	r.Post(EndpointAuthRefresh, h.refresh)
+	r.Delete(EndpointAuthLogout, h.logout)
 
 	r.Group(func(protected chi.Router) {
 		protected.Use(AuthMiddleware(h.tokenManager))
-		protected.Get("/me", h.getMe)
-		protected.Put("/me", h.updateMe)
+		protected.Get(EndpointMe, h.getMe)
+		protected.Put(EndpointMe, h.updateMe)
 	})
-}
-
-type googleLoginRequest struct {
-	IDToken string `json:"id_token"`
-}
-
-type devLoginRequest struct {
-	Email string `json:"email"`
-}
-
-type refreshRequest struct {
-	RefreshToken string `json:"refresh_token"`
-}
-
-type authResponse struct {
-	User         *User  `json:"user"`
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token"`
-	ExpiresIn    int64  `json:"expires_in"`
 }
 
 func (h *Handler) googleLogin(w http.ResponseWriter, r *http.Request) {
@@ -67,27 +43,6 @@ func (h *Handler) googleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	u, pair, err := h.service.LoginWithGoogle(r.Context(), req.IDToken)
-	if err != nil {
-		h.handleServiceError(w, err)
-		return
-	}
-
-	writeJSON(w, http.StatusOK, authResponse{
-		User:         u,
-		AccessToken:  pair.AccessToken,
-		RefreshToken: pair.RefreshToken,
-		ExpiresIn:    pair.ExpiresIn,
-	})
-}
-
-func (h *Handler) devLogin(w http.ResponseWriter, r *http.Request) {
-	var req devLoginRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-
-	u, pair, err := h.service.DevLogin(r.Context(), req.Email)
 	if err != nil {
 		h.handleServiceError(w, err)
 		return
@@ -182,8 +137,7 @@ func (h *Handler) handleServiceError(w http.ResponseWriter, err error) {
 		errors.Is(err, ErrInvalidNotifyHour),
 		errors.Is(err, ErrInvalidTargetJLPT),
 		errors.Is(err, ErrInvalidDailyCards),
-		errors.Is(err, ErrInvalidDisplayName),
-		errors.Is(err, ErrInvalidEmail):
+		errors.Is(err, ErrInvalidDisplayName):
 		writeError(w, http.StatusBadRequest, err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, "internal server error")

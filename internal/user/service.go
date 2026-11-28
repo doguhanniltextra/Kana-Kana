@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/mail"
 	"strings"
 	"time"
 
@@ -101,36 +100,6 @@ func (s *Service) findOrCreateGoogleUser(ctx context.Context, email string, clai
 		return nil, fmt.Errorf("create user with oauth: %w", err)
 	}
 	return created, nil
-}
-
-// DevLogin is a development-only helper to obtain tokens without a real Google ID token.
-func (s *Service) DevLogin(ctx context.Context, email string) (*User, *TokenPair, error) {
-	normalized := strings.ToLower(strings.TrimSpace(email))
-	if _, err := mail.ParseAddress(normalized); err != nil {
-		return nil, nil, ErrInvalidEmail
-	}
-
-	user, err := s.repo.FindUserByEmail(ctx, normalized)
-	if err != nil {
-		if !errors.Is(err, ErrUserNotFound) {
-			return nil, nil, fmt.Errorf("find user by email: %w", err)
-		}
-
-		name, _, _ := strings.Cut(normalized, "@")
-		if name == "" {
-			name = "Dev User"
-		}
-		user, err = s.repo.CreateUserWithOAuth(ctx, normalized, name, nil, "dev", normalized)
-		if err != nil {
-			return nil, nil, fmt.Errorf("create dev user: %w", err)
-		}
-	}
-
-	pair, err := s.issueTokenPair(ctx, user.ID)
-	if err != nil {
-		return nil, nil, err
-	}
-	return user, pair, nil
 }
 
 // RefreshToken validates a refresh token, rotates it, and returns a new TokenPair.

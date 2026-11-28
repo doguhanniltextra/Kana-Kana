@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+jobs:
+  test-affected:
+    name: Test Affected Packages
+    runs-on: self-hosted
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Detect affected Go packages
+        id: affected
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          elif [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ] && [ -n "${{ github.event.before }}" ]; then
+            BASE_SHA="${{ github.event.before }}"
+          else
+            BASE_SHA="HEAD~1"
+          fi
+
+          # Fallback if BASE_SHA does not exist (e.g. initial commit)
+          if ! git rev-parse --verify "$BASE_SHA" >/dev/null 2>&1; then
+            echo "packages=./..." >> "$GITHUB_OUTPUT"
+            echo "run_tests=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          CHANGED_FILES=$(git diff --name-only "$BASE_SHA" HEAD)
+          echo "Changed files:"
+          echo "$CHANGED_FILES"
+
+          # Run all tests if module dependencies or migrations changed
+          if echo "$CHANGED_FILES" | grep -qE '^(go\.mod|go\.sum|migrations/)'; then
+            echo "Core dependencies or migrations changed -> testing all packages"
+            echo "packages=./..." >> "$GITHUB_OUTPUT"
+            echo "run_tests=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Collect unique directories containing changed .go files
+          CHANGED_DIRS=$(echo "$CHANGED_FILES" | grep '\.go$' | xargs -r -n1 dirname | sort -u)
+          if [ -z "$CHANGED_DIRS" ]; then
+            echo "No Go files changed -> skipping tests"
+            echo "run_tests=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          MODULE_PATH=$(go list -m)
+          DIRECT_PKGS=""
+          for dir in $CHANGED_DIRS; do
+            if [ "$dir" = "." ]; then
+              DIRECT_PKGS="$DIRECT_PKGS $MODULE_PATH"
+            else
+              DIRECT_PKGS="$DIRECT_PKGS $MODULE_PATH/$dir"
+            fi
+          done
+
+          # Include packages that import any of the changed packages
+          AFFECTED_PKGS=$(go list -f '{{.ImportPath}} {{join .Imports " "}}' ./... | while read -r pkg imports; do
+            for target in $DIRECT_PKGS; do
+              if [ "$pkg" = "$target" ] || echo " $imports " | grep -q " $target "; then
+                echo "$pkg"
+                break
+              fi
+            done
+          done | sort -u | tr '\n' ' ')
+
+          if [ -z "$AFFECTED_PKGS" ]; then
+            echo "run_tests=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Affected packages: $AFFECTED_PKGS"
+            echo "packages=$AFFECTED_PKGS" >> "$GITHUB_OUTPUT"
+            echo "run_tests=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run go vet on affected packages
+        if: steps.affected.outputs.run_tests == 'true'
+        run: go vet ${{ steps.affected.outputs.packages }}
+
+      - name: Run tests on affected packages
+        if: steps.affected.outputs.run_tests == 'true'
+        run: go test -race -v ${{ steps.affected.outputs.packages }}
+
+      - name: Build API binary
+        if: steps.affected.outputs.run_tests == 'true'
+        run: go build -o /dev/null ./cmd/api

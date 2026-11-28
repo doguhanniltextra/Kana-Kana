@@ -11,18 +11,6 @@ import (
 
 const minPasetoSecretLength = 32
 
-// Config holds all runtime configuration loaded from environment variables.
-type Config struct {
-	AppEnv          string `mapstructure:"APP_ENV"`
-	AppPort         string `mapstructure:"APP_PORT"`
-	DatabaseURL     string `mapstructure:"DATABASE_URL"`
-	RedisURL        string `mapstructure:"REDIS_URL"`
-	MeilisearchURL  string `mapstructure:"MEILISEARCH_URL"`
-	MeilisearchKey  string `mapstructure:"MEILISEARCH_MASTER_KEY"`
-	PasetoSecretKey string `mapstructure:"PASETO_SECRET_KEY"`
-	GoogleClientID  string `mapstructure:"GOOGLE_CLIENT_ID"`
-}
-
 // Load reads environment variables (optionally from a .env file), applies defaults,
 // and validates required settings.
 func Load() (*Config, error) {
