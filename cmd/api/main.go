@@ -92,11 +92,16 @@ func main() {
 	userRepo := user.NewPostgresRepository(pool)
 	userSvc := user.NewService(userRepo, tokenManager, googleVerifier)
 	userHandler := user.NewHandler(userSvc, tokenManager)
+	leaderboardSvc := user.NewLeaderboardService(rdb)
+	streakSvc := user.NewStreakService(pool, rdb)
+	progressSvc := user.NewProgressService(pool, leaderboardSvc, streakSvc)
+	leaderboardHandler := user.NewLeaderboardHandler(pool, leaderboardSvc, tokenManager)
 
 	fsrsScheduler := fsrs.NewScheduler(0.9)
 	dueQueue := srs.NewRedisDueQueue(rdb)
 	srsRepo := srs.NewPostgresRepository(pool)
 	srsSvc := srs.NewService(srsRepo, dueQueue, fsrsScheduler)
+	srsSvc.SetReviewProgress(progressSvc)
 	srsHandler := srs.NewHandler(srsSvc, tokenManager)
 
 	meiliClient := search.NewClient(cfg.MeilisearchURL, cfg.MeilisearchKey)
@@ -116,6 +121,7 @@ func main() {
 	router.Get("/health", healthHandler(pool, rdb))
 	router.Route("/v1", func(r chi.Router) {
 		userHandler.RegisterRoutes(r)
+		leaderboardHandler.RegisterRoutes(r)
 		srsHandler.RegisterRoutes(r)
 		searchHandler.RegisterRoutes(r)
 	})

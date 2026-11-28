@@ -23,6 +23,13 @@ type Service struct {
 	repo      Repository
 	queue     DueQueue
 	scheduler fsrs.Scheduler
+	progress  ReviewProgress
+}
+
+// ReviewProgress updates a user's streak and XP after the review transaction commits.
+type ReviewProgress interface {
+	UpdateStreak(context.Context, string, time.Time) (int, error)
+	AddXP(context.Context, uuid.UUID, int, string) error
 }
 
 // NewService creates a new SRS Service.
@@ -33,6 +40,9 @@ func NewService(repo Repository, queue DueQueue, scheduler fsrs.Scheduler) *Serv
 		scheduler: scheduler,
 	}
 }
+
+// SetReviewProgress wires optional streak and XP updates into successful reviews.
+func (s *Service) SetReviewProgress(progress ReviewProgress) { s.progress = progress }
 
 // CreateDeck creates a new flashcard deck for the user.
 func (s *Service) CreateDeck(ctx context.Context, userID uuid.UUID, req CreateDeckRequest) (*Deck, error) {
@@ -182,11 +192,27 @@ func (s *Service) ProcessReview(ctx context.Context, userID uuid.UUID, req Submi
 	if err := s.queue.Push(ctx, userID, req.CardID, updated.DueAt); err != nil {
 		slog.Warn("failed to update due queue after review", "user_id", userID, "card_id", req.CardID, "error", err)
 	}
+	if s.progress != nil {
+		streak, err := s.progress.UpdateStreak(ctx, userID.String(), reviewedAt)
+		if err != nil {
+			slog.Error("failed to update review streak", "user_id", userID, "error", err)
+		} else {
+			xp := CalculateXP(Rating(req.Rating), updated.Difficulty, 1+float64(streak)/100)
+			if err := s.progress.AddXP(ctx, userID, xp, reviewWeekKey(reviewedAt)); err != nil {
+				slog.Error("failed to award review xp", "user_id", userID, "xp", xp, "error", err)
+			}
+		}
+	}
 
 	return &SubmitReviewResponse{
 		CardState: updated,
 		NextDue:   updated.DueAt,
 	}, nil
+}
+
+func reviewWeekKey(t time.Time) string {
+	year, week := t.UTC().ISOWeek()
+	return fmt.Sprintf("%04d-W%02d", year, week)
 }
 
 func toFSRSCard(cs *CardState) fsrs.Card {
