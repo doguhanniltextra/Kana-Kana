@@ -1,1 +1,3 @@
 .agents
+.env
+client_secret*.json
