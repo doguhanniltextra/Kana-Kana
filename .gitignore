@@ -1,4 +1,6 @@
 .agents
+.agents/
+.agents/*
 .env
 client_secret*.json
 actions-runner/

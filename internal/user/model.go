@@ -12,4 +12,5 @@ var (
 	ErrInvalidTargetJLPT  = errors.New("target jlpt must be between 1 and 5")
 	ErrInvalidDailyCards  = errors.New("daily new cards must be between 1 and 200")
 	ErrInvalidDisplayName = errors.New("display name cannot be empty")
+	ErrInvalidFCMToken    = errors.New("fcm token cannot be empty")
 )

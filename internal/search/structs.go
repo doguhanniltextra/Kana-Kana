@@ -58,3 +58,15 @@ type DictEntryRef struct {
 	ID        uuid.UUID
 	JLPTLevel *int
 }
+
+// KanjiDetail represents a KANJIDIC2 character record returned by GET /v1/kanji/{character}.
+type KanjiDetail struct {
+	ID          uuid.UUID `json:"id"`
+	Character   string    `json:"character"`
+	Meanings    []string  `json:"meanings"`
+	OnReadings  []string  `json:"on_readings"`
+	KunReadings []string  `json:"kun_readings"`
+	JLPTLevel   *int16    `json:"jlpt_level,omitempty"`
+	StrokeCount *int16    `json:"stroke_count,omitempty"`
+	Grade       *int16    `json:"grade,omitempty"`
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/doguhan/phone-app/pkg/japaneseutil"
 	"github.com/google/uuid"
@@ -22,6 +23,7 @@ const (
 type Searcher interface {
 	Search(ctx context.Context, query string, filters SearchFilters, limit int) (*SearchResult, error)
 	GetByID(ctx context.Context, entryID uuid.UUID) (*DictDocument, error)
+	GetKanjiByCharacter(ctx context.Context, char string) (*KanjiDetail, error)
 }
 
 // MeiliSearcher implements Searcher using Meilisearch for search and PostgreSQL for ID lookup.
@@ -110,6 +112,47 @@ func (s *MeiliSearcher) GetByID(ctx context.Context, entryID uuid.UUID) (*DictDo
 		return nil, err
 	}
 	return &doc, nil
+}
+
+// GetKanjiByCharacter fetches a single KANJIDIC2 entry by its UTF-8 character.
+func (s *MeiliSearcher) GetKanjiByCharacter(ctx context.Context, char string) (*KanjiDetail, error) {
+	char = strings.TrimSpace(char)
+	if utf8.RuneCountInString(char) != 1 {
+		return nil, ErrInvalidQuery
+	}
+
+	const query = `
+		SELECT id, character, meanings, on_readings, kun_readings, jlpt_level, stroke_count, grade
+		FROM kanji
+		WHERE character = $1
+	`
+	var detail KanjiDetail
+	err := s.pool.QueryRow(ctx, query, char).Scan(
+		&detail.ID,
+		&detail.Character,
+		&detail.Meanings,
+		&detail.OnReadings,
+		&detail.KunReadings,
+		&detail.JLPTLevel,
+		&detail.StrokeCount,
+		&detail.Grade,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrEntryNotFound
+		}
+		return nil, err
+	}
+	if detail.Meanings == nil {
+		detail.Meanings = []string{}
+	}
+	if detail.OnReadings == nil {
+		detail.OnReadings = []string{}
+	}
+	if detail.KunReadings == nil {
+		detail.KunReadings = []string{}
+	}
+	return &detail, nil
 }
 
 func buildFilterExpr(f SearchFilters) string {

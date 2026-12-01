@@ -74,6 +74,21 @@ type refreshRequest struct {
 	RefreshToken string `json:"refresh_token"`
 }
 
+type updateFCMTokenRequest struct {
+	FCMToken string `json:"fcm_token"`
+}
+
+// UserStatsSummary aggregates XP, streak, and card progress counts for GET /v1/me/stats.
+type UserStatsSummary struct {
+	TotalXP       int        `json:"total_xp"`
+	CurrentStreak int        `json:"current_streak"`
+	LongestStreak int        `json:"longest_streak"`
+	LastReviewAt  *time.Time `json:"last_review_at,omitempty"`
+	TotalCards    int        `json:"total_cards"`
+	DueCards      int        `json:"due_cards"`
+	LearnedCards  int        `json:"learned_cards"`
+}
+
 type authResponse struct {
 	User         *User  `json:"user"`
 	AccessToken  string `json:"access_token"`

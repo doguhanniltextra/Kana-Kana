@@ -13,9 +13,10 @@ import (
 )
 
 const (
-	defaultDueLimit = 50
-	maxDueLimit     = 200
-	eventReviewDone = "review.completed"
+	defaultDueLimit      = 50
+	maxDueLimit          = 200
+	defaultDailyNewCards = 20
+	eventReviewDone      = "review.completed"
 )
 
 // Service implements SRS deck, card, due-queue, and review business logic.
@@ -56,6 +57,47 @@ func (s *Service) CreateDeck(ctx context.Context, userID uuid.UUID, req CreateDe
 // ListDecks returns all decks owned by the user.
 func (s *Service) ListDecks(ctx context.Context, userID uuid.UUID) ([]Deck, error) {
 	return s.repo.ListDecksByUser(ctx, userID)
+}
+
+// UpdateDeck updates a deck's name, description, or visibility after verifying ownership.
+func (s *Service) UpdateDeck(ctx context.Context, userID, deckID uuid.UUID, req UpdateDeckRequest) (*Deck, error) {
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" {
+		return nil, ErrInvalidDeckName
+	}
+
+	deck, err := s.repo.GetDeckByID(ctx, deckID)
+	if err != nil {
+		return nil, err
+	}
+	if deck.UserID != userID {
+		return nil, ErrForbidden
+	}
+
+	return s.repo.UpdateDeck(ctx, deckID, req)
+}
+
+// DeleteDeck deletes a deck owned by the user and removes its cards from the Redis due queue.
+func (s *Service) DeleteDeck(ctx context.Context, userID, deckID uuid.UUID) error {
+	deck, err := s.repo.GetDeckByID(ctx, deckID)
+	if err != nil {
+		return err
+	}
+	if deck.UserID != userID {
+		return ErrForbidden
+	}
+
+	deletedCardIDs, err := s.repo.DeleteDeck(ctx, deckID)
+	if err != nil {
+		return err
+	}
+
+	for _, cardID := range deletedCardIDs {
+		if err := s.queue.Remove(ctx, userID, cardID); err != nil {
+			slog.Warn("failed to remove deleted deck card from due queue", "user_id", userID, "card_id", cardID, "error", err)
+		}
+	}
+	return nil
 }
 
 // AddCard creates a card in the specified deck and enqueues it in the user's due queue.
@@ -99,6 +141,66 @@ func (s *Service) ListCards(ctx context.Context, userID, deckID uuid.UUID) ([]Ca
 	return s.repo.ListCardsByDeck(ctx, deckID)
 }
 
+// UpdateCard updates a card's content after verifying deck ownership.
+func (s *Service) UpdateCard(ctx context.Context, userID, deckID, cardID uuid.UUID, req UpdateCardRequest) (*Card, error) {
+	req.Front = strings.TrimSpace(req.Front)
+	req.Back = strings.TrimSpace(req.Back)
+	if req.Front == "" || req.Back == "" {
+		return nil, ErrInvalidCardContent
+	}
+
+	deck, err := s.repo.GetDeckByID(ctx, deckID)
+	if err != nil {
+		return nil, err
+	}
+	if deck.UserID != userID {
+		return nil, ErrForbidden
+	}
+
+	return s.repo.UpdateCard(ctx, deckID, cardID, req)
+}
+
+// DeleteCard removes a card from a deck owned by the user and evicts it from the Redis due queue.
+func (s *Service) DeleteCard(ctx context.Context, userID, deckID, cardID uuid.UUID) error {
+	deck, err := s.repo.GetDeckByID(ctx, deckID)
+	if err != nil {
+		return err
+	}
+	if deck.UserID != userID {
+		return ErrForbidden
+	}
+
+	if err := s.repo.DeleteCard(ctx, deckID, cardID); err != nil {
+		return err
+	}
+
+	if err := s.queue.Remove(ctx, userID, cardID); err != nil {
+		slog.Warn("failed to remove deleted card from due queue", "user_id", userID, "card_id", cardID, "error", err)
+	}
+	return nil
+}
+
+// ResetCardProgress resets a card's FSRS state back to New and re-enqueues it for immediate study.
+func (s *Service) ResetCardProgress(ctx context.Context, userID, deckID, cardID uuid.UUID) (*CardState, error) {
+	deck, err := s.repo.GetDeckByID(ctx, deckID)
+	if err != nil {
+		return nil, err
+	}
+	if deck.UserID != userID {
+		return nil, ErrForbidden
+	}
+
+	state, err := s.repo.ResetCardState(ctx, userID, deckID, cardID)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := s.queue.Push(ctx, userID, cardID, state.DueAt); err != nil {
+		slog.Warn("failed to push reset card to due queue", "user_id", userID, "card_id", cardID, "error", err)
+	}
+	return state, nil
+}
+
 // GetDueCards returns cards due for review, reading from Redis first and falling back to PostgreSQL.
 func (s *Service) GetDueCards(ctx context.Context, userID uuid.UUID, limit int) ([]CardWithState, error) {
 	if limit <= 0 {
@@ -107,13 +209,23 @@ func (s *Service) GetDueCards(ctx context.Context, userID uuid.UUID, limit int) 
 		limit = maxDueLimit
 	}
 
+	newLimit, err := s.repo.GetDailyNewCardLimit(ctx, userID)
+	if err != nil {
+		slog.Warn("failed to read daily new card limit, using default", "user_id", userID, "error", err)
+		newLimit = defaultDailyNewCards
+	}
+
 	now := time.Now().UTC()
 
 	cardIDs, err := s.queue.PopDue(ctx, userID, now, int64(limit))
 	if err != nil {
 		slog.Warn("due queue pop failed, falling back to db", "user_id", userID, "error", err)
 	} else if len(cardIDs) > 0 {
-		return s.repo.GetCardsWithStateByIDs(ctx, userID, cardIDs)
+		items, err := s.repo.GetCardsWithStateByIDs(ctx, userID, cardIDs)
+		if err != nil {
+			return nil, err
+		}
+		return applyDailyNewCardLimit(items, newLimit), nil
 	}
 
 	items, err := s.repo.GetDueCardsFromDB(ctx, userID, now, limit)
@@ -134,7 +246,25 @@ func (s *Service) GetDueCards(ctx context.Context, userID uuid.UUID, limit int) 
 		}
 	}
 
-	return items, nil
+	return applyDailyNewCardLimit(items, newLimit), nil
+}
+
+func applyDailyNewCardLimit(items []CardWithState, newLimit int) []CardWithState {
+	if len(items) == 0 || newLimit <= 0 {
+		return items
+	}
+	filtered := make([]CardWithState, 0, len(items))
+	newCount := 0
+	for _, item := range items {
+		if item.CardState.State == int16(fsrs.StateNew) {
+			if newCount >= newLimit {
+				continue
+			}
+			newCount++
+		}
+		filtered = append(filtered, item)
+	}
+	return filtered
 }
 
 // ProcessReview applies FSRS scheduling to a card, persists the state + outbox event, and updates Redis.

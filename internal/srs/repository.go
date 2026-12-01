@@ -16,11 +16,17 @@ type Repository interface {
 	CreateDeck(ctx context.Context, userID uuid.UUID, req CreateDeckRequest) (*Deck, error)
 	ListDecksByUser(ctx context.Context, userID uuid.UUID) ([]Deck, error)
 	GetDeckByID(ctx context.Context, deckID uuid.UUID) (*Deck, error)
+	UpdateDeck(ctx context.Context, deckID uuid.UUID, req UpdateDeckRequest) (*Deck, error)
+	DeleteDeck(ctx context.Context, deckID uuid.UUID) ([]uuid.UUID, error)
 	CreateCardWithInitialState(ctx context.Context, userID, deckID uuid.UUID, req CreateCardRequest) (*Card, *CardState, error)
 	ListCardsByDeck(ctx context.Context, deckID uuid.UUID) ([]Card, error)
+	UpdateCard(ctx context.Context, deckID, cardID uuid.UUID, req UpdateCardRequest) (*Card, error)
+	DeleteCard(ctx context.Context, deckID, cardID uuid.UUID) error
+	GetDailyNewCardLimit(ctx context.Context, userID uuid.UUID) (int, error)
 	GetDueCardsFromDB(ctx context.Context, userID uuid.UUID, now time.Time, limit int) ([]CardWithState, error)
 	GetCardsWithStateByIDs(ctx context.Context, userID uuid.UUID, cardIDs []uuid.UUID) ([]CardWithState, error)
 	GetCardState(ctx context.Context, userID, cardID uuid.UUID) (*CardState, error)
+	ResetCardState(ctx context.Context, userID, deckID, cardID uuid.UUID) (*CardState, error)
 	UpdateCardStateAndEnqueueOutbox(ctx context.Context, state CardState, eventType string, payload []byte) (*CardState, error)
 }
 
@@ -126,6 +132,60 @@ func (r *PostgresRepository) GetDeckByID(ctx context.Context, deckID uuid.UUID) 
 	return scanDeck(r.pool.QueryRow(ctx, query, deckID))
 }
 
+func (r *PostgresRepository) UpdateDeck(ctx context.Context, deckID uuid.UUID, req UpdateDeckRequest) (*Deck, error) {
+	query := `
+		UPDATE decks
+		SET name        = $2,
+		    description = $3,
+		    is_public   = $4,
+		    updated_at  = NOW()
+		WHERE id = $1
+		RETURNING ` + deckColumns
+	return scanDeck(r.pool.QueryRow(ctx, query, deckID, req.Name, req.Description, req.IsPublic))
+}
+
+func (r *PostgresRepository) DeleteDeck(ctx context.Context, deckID uuid.UUID) ([]uuid.UUID, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	rows, err := tx.Query(ctx, `SELECT id FROM cards WHERE deck_id = $1`, deckID)
+	if err != nil {
+		return nil, fmt.Errorf("list deck card ids: %w", err)
+	}
+	var cardIDs []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("scan deck card id: %w", err)
+		}
+		cardIDs = append(cardIDs, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("iterate deck card ids: %w", err)
+	}
+	rows.Close()
+
+	tag, err := tx.Exec(ctx, `DELETE FROM decks WHERE id = $1`, deckID)
+	if err != nil {
+		return nil, fmt.Errorf("delete deck: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, ErrDeckNotFound
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit tx: %w", err)
+	}
+	return cardIDs, nil
+}
+
 func (r *PostgresRepository) CreateCardWithInitialState(
 	ctx context.Context,
 	userID, deckID uuid.UUID,
@@ -187,6 +247,44 @@ func (r *PostgresRepository) ListCardsByDeck(ctx context.Context, deckID uuid.UU
 	return cards, rows.Err()
 }
 
+func (r *PostgresRepository) UpdateCard(ctx context.Context, deckID, cardID uuid.UUID, req UpdateCardRequest) (*Card, error) {
+	query := `
+		UPDATE cards
+		SET front      = $3,
+		    back       = $4,
+		    media_url  = $5,
+		    updated_at = NOW()
+		WHERE id = $1 AND deck_id = $2
+		RETURNING ` + cardColumns
+	return scanCard(r.pool.QueryRow(ctx, query, cardID, deckID, req.Front, req.Back, req.MediaURL))
+}
+
+func (r *PostgresRepository) DeleteCard(ctx context.Context, deckID, cardID uuid.UUID) error {
+	tag, err := r.pool.Exec(ctx, `DELETE FROM cards WHERE id = $1 AND deck_id = $2`, cardID, deckID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrCardNotFound
+	}
+	return nil
+}
+
+func (r *PostgresRepository) GetDailyNewCardLimit(ctx context.Context, userID uuid.UUID) (int, error) {
+	var limit int
+	err := r.pool.QueryRow(ctx, `SELECT daily_new_cards FROM users WHERE id = $1`, userID).Scan(&limit)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return defaultDailyNewCards, nil
+		}
+		return 0, err
+	}
+	if limit <= 0 {
+		return defaultDailyNewCards, nil
+	}
+	return limit, nil
+}
+
 const cardWithStateSelect = `
 	SELECT c.id, c.deck_id, c.front, c.back, c.media_url, c.created_at, c.updated_at,
 	       cs.id, cs.user_id, cs.card_id, cs.stability, cs.difficulty, cs.state,
@@ -241,6 +339,28 @@ func (r *PostgresRepository) GetCardState(ctx context.Context, userID, cardID uu
 		WHERE user_id = $1 AND card_id = $2
 	`
 	return scanCardState(r.pool.QueryRow(ctx, query, userID, cardID))
+}
+
+func (r *PostgresRepository) ResetCardState(ctx context.Context, userID, deckID, cardID uuid.UUID) (*CardState, error) {
+	query := `
+		UPDATE card_states cs
+		SET stability   = 0,
+		    difficulty  = 5,
+		    state       = 0,
+		    reps        = 0,
+		    lapses      = 0,
+		    last_review = NULL,
+		    due_at      = NOW(),
+		    updated_at  = NOW()
+		FROM cards c
+		WHERE cs.user_id = $1
+		  AND cs.card_id = $3
+		  AND c.id = cs.card_id
+		  AND c.deck_id = $2
+		RETURNING cs.id, cs.user_id, cs.card_id, cs.stability, cs.difficulty,
+		          cs.state, cs.due_at, cs.reps, cs.lapses, cs.last_review, cs.updated_at
+	`
+	return scanCardState(r.pool.QueryRow(ctx, query, userID, deckID, cardID))
 }
 
 func (r *PostgresRepository) UpdateCardStateAndEnqueueOutbox(

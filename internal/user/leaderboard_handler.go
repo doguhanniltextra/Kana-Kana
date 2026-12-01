@@ -23,15 +23,55 @@ type leaderboardReader interface {
 	GetUserNeighbors(ctx context.Context, userID, weekKey string, radius int) []LeaderboardEntry
 }
 
-// LeaderboardHandler serves the authenticated user's weekly ranking and streak.
+type statsReader interface {
+	GetStatsSummary(ctx context.Context, userID uuid.UUID) (*UserStatsSummary, error)
+}
+
+type postgresStatsStore struct {
+	pool *pgxpool.Pool
+}
+
+func (s *postgresStatsStore) GetStatsSummary(ctx context.Context, userID uuid.UUID) (*UserStatsSummary, error) {
+	var summary UserStatsSummary
+
+	err := s.pool.QueryRow(ctx, `
+		SELECT total_xp, current_streak, longest_streak, last_review_at
+		FROM user_stats
+		WHERE user_id = $1
+	`, userID).Scan(&summary.TotalXP, &summary.CurrentStreak, &summary.LongestStreak, &summary.LastReviewAt)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+
+	err = s.pool.QueryRow(ctx, `
+		SELECT
+			COUNT(*)::INT,
+			COUNT(*) FILTER (WHERE due_at <= NOW())::INT,
+			COUNT(*) FILTER (WHERE state = 2)::INT
+		FROM card_states
+		WHERE user_id = $1
+	`, userID).Scan(&summary.TotalCards, &summary.DueCards, &summary.LearnedCards)
+	if err != nil {
+		return nil, err
+	}
+
+	return &summary, nil
+}
+
+// LeaderboardHandler serves the authenticated user's weekly ranking, streak, and stats summary.
 type LeaderboardHandler struct {
 	pool        *pgxpool.Pool
 	leaderboard leaderboardReader
+	stats       statsReader
 	token       *TokenManager
 }
 
 func NewLeaderboardHandler(pool *pgxpool.Pool, leaderboard leaderboardReader, token *TokenManager) *LeaderboardHandler {
-	return &LeaderboardHandler{pool: pool, leaderboard: leaderboard, token: token}
+	var stats statsReader
+	if pool != nil {
+		stats = &postgresStatsStore{pool: pool}
+	}
+	return &LeaderboardHandler{pool: pool, leaderboard: leaderboard, stats: stats, token: token}
 }
 
 func (h *LeaderboardHandler) RegisterRoutes(r chi.Router) {
@@ -39,6 +79,7 @@ func (h *LeaderboardHandler) RegisterRoutes(r chi.Router) {
 		protected.Use(AuthMiddleware(h.token))
 		protected.Get(EndpointWeeklyLeaderboard, h.weekly)
 		protected.Get(EndpointMyStreak, h.myStreak)
+		protected.Get(EndpointMeStats, h.myStats)
 	})
 }
 
@@ -140,4 +181,23 @@ func (h *LeaderboardHandler) myStreak(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+func (h *LeaderboardHandler) myStats(w http.ResponseWriter, r *http.Request) {
+	userID, ok := UserIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if h.stats == nil {
+		writeError(w, http.StatusInternalServerError, "stats store unavailable")
+		return
+	}
+
+	summary, err := h.stats.GetStatsSummary(r.Context(), userID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	writeJSON(w, http.StatusOK, summary)
 }

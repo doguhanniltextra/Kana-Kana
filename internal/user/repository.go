@@ -19,6 +19,7 @@ type Repository interface {
 	LinkOAuthAccount(ctx context.Context, userID uuid.UUID, provider, providerUserID string) error
 	GetUserByID(ctx context.Context, id uuid.UUID) (*User, error)
 	UpdatePreferences(ctx context.Context, id uuid.UUID, params UpdateProfileParams) (*User, error)
+	UpdateFCMToken(ctx context.Context, id uuid.UUID, fcmToken string) error
 	SaveRefreshToken(ctx context.Context, userID uuid.UUID, tokenHash string, expiresAt time.Time) error
 	GetRefreshTokenByHash(ctx context.Context, tokenHash string) (*RefreshToken, error)
 	DeleteRefreshTokenByHash(ctx context.Context, tokenHash string) error
@@ -149,6 +150,23 @@ func (r *PostgresRepository) UpdatePreferences(ctx context.Context, id uuid.UUID
 		params.NotifyEnabled,
 		params.NotifyHour,
 	))
+}
+
+func (r *PostgresRepository) UpdateFCMToken(ctx context.Context, id uuid.UUID, fcmToken string) error {
+	query := `
+		UPDATE users
+		SET fcm_token  = $2,
+		    updated_at = NOW()
+		WHERE id = $1
+	`
+	tag, err := r.pool.Exec(ctx, query, id, fcmToken)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrUserNotFound
+	}
+	return nil
 }
 
 func (r *PostgresRepository) SaveRefreshToken(ctx context.Context, userID uuid.UUID, tokenHash string, expiresAt time.Time) error {

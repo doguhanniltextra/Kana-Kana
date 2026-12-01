@@ -5,4 +5,6 @@ const (
 	EndpointAuthRefresh = "/auth/refresh"
 	EndpointAuthLogout  = "/auth/logout"
 	EndpointMe          = "/me"
+	EndpointMeFCMToken  = "/me/fcm-token"
+	EndpointMeStats     = "/me/stats"
 )

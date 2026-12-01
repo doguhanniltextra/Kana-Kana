@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/doguhan/phone-app/internal/user"
 	"github.com/go-chi/chi/v5"
@@ -31,6 +34,7 @@ func NewHandler(searcher Searcher, analyzer Analyzer, tokenManager *user.TokenMa
 func (h *Handler) RegisterRoutes(r chi.Router) {
 	r.Get(EndpointDictionarySearch, h.search)
 	r.Get(EndpointDictionaryEntry, h.getEntry)
+	r.Get(EndpointKanjiDetail, h.getKanji)
 
 	r.Group(func(protected chi.Router) {
 		protected.Use(user.AuthMiddleware(h.tokenManager))
@@ -92,6 +96,26 @@ func (h *Handler) getEntry(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, entry)
+}
+
+func (h *Handler) getKanji(w http.ResponseWriter, r *http.Request) {
+	rawChar := chi.URLParam(r, "character")
+	if unescaped, err := url.PathUnescape(rawChar); err == nil {
+		rawChar = unescaped
+	}
+	char := strings.TrimSpace(rawChar)
+	if utf8.RuneCountInString(char) != 1 {
+		writeError(w, http.StatusBadRequest, "character must be a single kanji character")
+		return
+	}
+
+	detail, err := h.searcher.GetKanjiByCharacter(r.Context(), char)
+	if err != nil {
+		h.handleServiceError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, detail)
 }
 
 func (h *Handler) analyze(w http.ResponseWriter, r *http.Request) {

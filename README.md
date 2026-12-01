@@ -1,3 +1,113 @@
+# Kana-Kana Backend
+
+Go backend for a Japanese spaced-repetition (SRS) flashcard and dictionary mobile app, backed by PostgreSQL, Redis, and Meilisearch.
+
+## What it does
+
+- **Auth & User Profile:** Verifies Google OpenID Connect ID tokens, issues PASETO v4.local access tokens with rotating refresh tokens, and stores user preferences (`timezone`, `target_jlpt`, `daily_new_cards`, `notify_hour`, `fcm_token`).
+- **Decks, Cards & FSRS:** Deck and card CRUD, deterministic FSRS scheduling (`go-fsrs/v3`), a Redis sorted-set due queue (`due_queue:<userID>`) with PostgreSQL fallback and warm-up, daily new-card capping, and card progress reset.
+- **Dictionary & Text Analysis:** Streaming XML importer for JMdict and KANJIDIC2, Meilisearch indexing and search with romaji-to-kana normalization, single-kanji lookup, and morphological text analysis (`kagome/v2`) with furigana, JLPT breakdown, and user-known word matching.
+- **Streaks, Leaderboard & Reminders:** Timezone-aware daily streaks, review XP, weekly ISO-week Redis leaderboards, a PostgreSQL outbox worker (`FOR UPDATE SKIP LOCKED`), and a Redis-locked FCM reminder scheduler.
+
+## Project layout
+
+```text
+cmd/
+  api/          HTTP server and Goose migration runner (--migrate)
+  worker/       Outbox event poller (review.completed)
+  scheduler/    Periodic FCM review reminder dispatcher
+  importer/     CLI to import JMdict/KANJIDIC2 XML into Postgres and sync Meilisearch
+internal/
+  config/       Env config loader (viper + godotenv)
+  user/         Google OAuth, PASETO tokens, profile, streaks, XP, leaderboard
+  srs/          Decks, cards, Redis due-queue, FSRS review processing
+  content/      JMdict and KANJIDIC2 streaming XML parsers
+  search/       Meilisearch client/indexer/searcher, kanji lookup, text analyzer
+  analytics/    Transactional outbox worker
+  notify/       Redis-locked reminder scheduler and FCM HTTP v1 sender
+pkg/
+  fsrs/         go-fsrs/v3 wrapper
+  japaneseutil/ kagome tokenizer, script detection, Hepburn romaji/kana, furigana
+  clock/        Timezone-aware day and streak calculations
+migrations/     Embedded Goose SQL migrations (00001-00013)
+```
+
+## Running locally
+
+1. Copy the example environment file and set `PASETO_SECRET_KEY` (32+ bytes) and `GOOGLE_CLIENT_ID`:
+
+```bash
+cp .env.example .env
+```
+
+2. Start PostgreSQL, Redis, and Meilisearch:
+
+```bash
+docker compose up -d postgres redis meilisearch
+```
+
+3. Run database migrations and start the API server:
+
+```bash
+go run ./cmd/api --migrate
+go run ./cmd/api
+```
+
+4. Optional background processes:
+
+```bash
+go run ./cmd/worker
+go run ./cmd/scheduler
+```
+
+5. Optional dictionary import (place `JMdict.xml` and `kanjidic2.xml` under `data/`):
+
+```bash
+go run ./cmd/importer --source jmdict --file data/JMdict.xml
+go run ./cmd/importer --source kanjidic --file data/kanjidic2.xml
+go run ./cmd/importer --source meilisearch
+```
+
+## API endpoints
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| `GET` | `/health` | No | Checks PostgreSQL and Redis connectivity |
+| `POST` | `/v1/auth/google` | No | Exchanges a Google `id_token` for access/refresh tokens |
+| `POST` | `/v1/auth/refresh` | No | Rotates refresh token and returns a new token pair |
+| `DELETE` | `/v1/auth/logout` | No | Revokes a refresh token |
+| `GET` | `/v1/me` | Yes | Returns the authenticated user profile |
+| `PUT` | `/v1/me` | Yes | Updates display name, timezone, JLPT target, and notification settings |
+| `PUT` | `/v1/me/fcm-token` | Yes | Registers or updates the user's FCM device token |
+| `GET` | `/v1/me/stats` | Yes | Returns XP, streak, total/due/learned card counts |
+| `GET` | `/v1/me/streak` | Yes | Returns current and longest streak |
+| `GET` | `/v1/leaderboard/weekly` | Yes | Returns weekly top 100, user rank, and neighbors |
+| `POST` | `/v1/decks` | Yes | Creates a deck |
+| `GET` | `/v1/decks` | Yes | Lists the user's decks |
+| `PUT` | `/v1/decks/{deckID}` | Yes | Updates a deck |
+| `DELETE` | `/v1/decks/{deckID}` | Yes | Deletes a deck and removes its cards from the due queue |
+| `POST` | `/v1/decks/{deckID}/cards` | Yes | Adds a card to a deck |
+| `GET` | `/v1/decks/{deckID}/cards` | Yes | Lists cards in a deck |
+| `PUT` | `/v1/decks/{deckID}/cards/{cardID}` | Yes | Updates a card |
+| `DELETE` | `/v1/decks/{deckID}/cards/{cardID}` | Yes | Deletes a card and removes it from the due queue |
+| `POST` | `/v1/decks/{deckID}/cards/{cardID}/reset` | Yes | Resets a card's FSRS state to New |
+| `GET` | `/v1/study/due` | Yes | Returns due review cards and capped new cards |
+| `POST` | `/v1/study/review` | Yes | Submits a review (`rating` 1-4), updates FSRS state, streak, and XP |
+| `GET` | `/v1/dictionary/search` | No | Searches dictionary entries (`q`, `jlpt`, `common`, `limit`) |
+| `GET` | `/v1/dictionary/{entryID}` | No | Fetches a dictionary entry by UUID |
+| `GET` | `/v1/kanji/{character}` | No | Fetches KANJIDIC2 details for a single kanji character |
+| `POST` | `/v1/analyze` | Yes | Tokenizes Japanese text with furigana, JLPT breakdown, and known status |
+
+## Tests
+
+```bash
+go test -race ./...
+```
+
+## Dictionary data license
+
+Dictionary and kanji data imported via `cmd/importer` use [JMdict and KANJIDIC2](https://www.edrdg.org/) by the Electronic Dictionary Research and Development Group, licensed under **CC BY-SA 4.0**.
+
 ## Dependency licenses
 
 Versions below are taken from `go.mod`. License identifiers were checked against the license files or project metadata for the declared modules. `Indirect` indicates a module declared as an indirect dependency in `go.mod`.

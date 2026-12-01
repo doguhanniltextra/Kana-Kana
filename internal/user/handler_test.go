@@ -290,3 +290,100 @@ func TestHandleUpdateMe_ValidationErrors(t *testing.T) {
 	}, loginResp.AccessToken)
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 }
+
+
+func TestHandleUpdateFCMToken(t *testing.T) {
+	r, _, repo, _ := setupTestRouter(t)
+
+	// Unauthenticated
+	rec := performRequest(r, http.MethodPut, "/v1"+EndpointMeFCMToken, map[string]string{
+		"fcm_token": "tok-1",
+	}, "")
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+
+	loginRec := performRequest(r, http.MethodPost, "/v1"+EndpointAuthGoogle, map[string]string{
+		"id_token": "valid-google-token",
+	}, "")
+	require.Equal(t, http.StatusOK, loginRec.Code)
+	var loginResp authResponse
+	require.NoError(t, json.Unmarshal(loginRec.Body.Bytes(), &loginResp))
+
+	// Empty token -> 400
+	rec = performRequest(r, http.MethodPut, "/v1"+EndpointMeFCMToken, map[string]string{
+		"fcm_token": "   ",
+	}, loginResp.AccessToken)
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+
+	// Valid token -> 204 and saved on user
+	rec = performRequest(r, http.MethodPut, "/v1"+EndpointMeFCMToken, map[string]string{
+		"fcm_token": "fcm-device-xyz",
+	}, loginResp.AccessToken)
+	assert.Equal(t, http.StatusNoContent, rec.Code)
+	saved, err := repo.GetUserByID(context.Background(), loginResp.User.ID)
+	require.NoError(t, err)
+	require.NotNil(t, saved.FCMToken)
+	assert.Equal(t, "fcm-device-xyz", *saved.FCMToken)
+}
+
+
+type mockStatsStore struct {
+	summary *UserStatsSummary
+}
+
+func (m *mockStatsStore) GetStatsSummary(_ context.Context, _ uuid.UUID) (*UserStatsSummary, error) {
+	if m.summary == nil {
+		return &UserStatsSummary{}, nil
+	}
+	return m.summary, nil
+}
+
+func TestHandleGetMeStats(t *testing.T) {
+	tm, err := NewTokenManager(testPasetoSecret)
+	require.NoError(t, err)
+
+	userID := uuid.New()
+	token, err := tm.GenerateAccessToken(userID, time.Minute)
+	require.NoError(t, err)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	lh := NewLeaderboardHandler(nil, nil, tm)
+	lh.stats = &mockStatsStore{
+		summary: &UserStatsSummary{
+			TotalXP:       420,
+			CurrentStreak: 7,
+			LongestStreak: 14,
+			LastReviewAt:  &now,
+			TotalCards:    50,
+			DueCards:      12,
+			LearnedCards:  30,
+		},
+	}
+
+	r := chi.NewRouter()
+	r.Route("/v1", lh.RegisterRoutes)
+
+	// Unauthenticated -> 401
+	rec := performRequest(r, http.MethodGet, "/v1"+EndpointMeStats, nil, "")
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+
+	// Active user -> 200 OK with stats summary
+	rec = performRequest(r, http.MethodGet, "/v1"+EndpointMeStats, nil, token)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var got UserStatsSummary
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.Equal(t, 420, got.TotalXP)
+	assert.Equal(t, 7, got.CurrentStreak)
+	assert.Equal(t, 14, got.LongestStreak)
+	assert.Equal(t, 50, got.TotalCards)
+	assert.Equal(t, 12, got.DueCards)
+	assert.Equal(t, 30, got.LearnedCards)
+
+	// New user (zero stats) -> 200 OK with zeroes
+	lh.stats = &mockStatsStore{}
+	rec = performRequest(r, http.MethodGet, "/v1"+EndpointMeStats, nil, token)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var empty UserStatsSummary
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &empty))
+	assert.Equal(t, 0, empty.TotalXP)
+	assert.Equal(t, 0, empty.TotalCards)
+}

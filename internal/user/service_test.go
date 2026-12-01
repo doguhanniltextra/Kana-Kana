@@ -99,6 +99,17 @@ func (m *mockRepo) UpdatePreferences(_ context.Context, id uuid.UUID, params Upd
 	return u, nil
 }
 
+func (m *mockRepo) UpdateFCMToken(_ context.Context, id uuid.UUID, fcmToken string) error {
+	u, ok := m.usersByID[id]
+	if !ok {
+		return ErrUserNotFound
+	}
+	tok := fcmToken
+	u.FCMToken = &tok
+	u.UpdatedAt = time.Now()
+	return nil
+}
+
 func (m *mockRepo) SaveRefreshToken(_ context.Context, userID uuid.UUID, tokenHash string, expiresAt time.Time) error {
 	m.refreshTokens[tokenHash] = &RefreshToken{
 		ID:        uuid.New(),
@@ -397,4 +408,18 @@ func TestUpdateProfile_Validations(t *testing.T) {
 			assert.ErrorIs(t, err, tc.want)
 		})
 	}
+}
+
+
+func TestUpdateFCMToken(t *testing.T) {
+	svc, repo, _ := newTestService(t, nil)
+	u, err := repo.CreateUserWithOAuth(context.Background(), "fcm@gmail.com", "FCM User", nil, providerGoogle, "sub-fcm")
+	require.NoError(t, err)
+
+	require.NoError(t, svc.UpdateFCMToken(context.Background(), u.ID, "  device-token-123  "))
+	require.NotNil(t, u.FCMToken)
+	assert.Equal(t, "device-token-123", *u.FCMToken)
+
+	assert.ErrorIs(t, svc.UpdateFCMToken(context.Background(), u.ID, "   "), ErrInvalidFCMToken)
+	assert.ErrorIs(t, svc.UpdateFCMToken(context.Background(), uuid.New(), "tok"), ErrUserNotFound)
 }

@@ -31,8 +31,13 @@ func (h *Handler) RegisterRoutes(r chi.Router) {
 		protected.Use(user.AuthMiddleware(h.tokenManager))
 		protected.Post(EndpointDecks, h.createDeck)
 		protected.Get(EndpointDecks, h.listDecks)
+		protected.Put(EndpointDeckByID, h.updateDeck)
+		protected.Delete(EndpointDeckByID, h.deleteDeck)
 		protected.Post(EndpointDeckCards, h.addCard)
 		protected.Get(EndpointDeckCards, h.listCards)
+		protected.Put(EndpointDeckCardByID, h.updateCard)
+		protected.Delete(EndpointDeckCardByID, h.deleteCard)
+		protected.Post(EndpointResetCard, h.resetCardProgress)
 		protected.Get(EndpointStudyDue, h.getDueCards)
 		protected.Post(EndpointStudyReview, h.processReview)
 	})
@@ -77,6 +82,55 @@ func (h *Handler) listDecks(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, decks)
+}
+
+func (h *Handler) updateDeck(w http.ResponseWriter, r *http.Request) {
+	userID, ok := user.UserIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	deckID, err := uuid.Parse(chi.URLParam(r, "deckID"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid deck id")
+		return
+	}
+
+	var req UpdateDeckRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	deck, err := h.service.UpdateDeck(r.Context(), userID, deckID, req)
+	if err != nil {
+		h.handleServiceError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, deck)
+}
+
+func (h *Handler) deleteDeck(w http.ResponseWriter, r *http.Request) {
+	userID, ok := user.UserIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	deckID, err := uuid.Parse(chi.URLParam(r, "deckID"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid deck id")
+		return
+	}
+
+	if err := h.service.DeleteDeck(r.Context(), userID, deckID); err != nil {
+		h.handleServiceError(w, err)
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *Handler) addCard(w http.ResponseWriter, r *http.Request) {
@@ -130,6 +184,92 @@ func (h *Handler) listCards(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, cards)
+}
+
+func (h *Handler) updateCard(w http.ResponseWriter, r *http.Request) {
+	userID, ok := user.UserIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	deckID, err := uuid.Parse(chi.URLParam(r, "deckID"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid deck id")
+		return
+	}
+	cardID, err := uuid.Parse(chi.URLParam(r, "cardID"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid card id")
+		return
+	}
+
+	var req UpdateCardRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	card, err := h.service.UpdateCard(r.Context(), userID, deckID, cardID, req)
+	if err != nil {
+		h.handleServiceError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, card)
+}
+
+func (h *Handler) deleteCard(w http.ResponseWriter, r *http.Request) {
+	userID, ok := user.UserIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	deckID, err := uuid.Parse(chi.URLParam(r, "deckID"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid deck id")
+		return
+	}
+	cardID, err := uuid.Parse(chi.URLParam(r, "cardID"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid card id")
+		return
+	}
+
+	if err := h.service.DeleteCard(r.Context(), userID, deckID, cardID); err != nil {
+		h.handleServiceError(w, err)
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) resetCardProgress(w http.ResponseWriter, r *http.Request) {
+	userID, ok := user.UserIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	deckID, err := uuid.Parse(chi.URLParam(r, "deckID"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid deck id")
+		return
+	}
+	cardID, err := uuid.Parse(chi.URLParam(r, "cardID"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid card id")
+		return
+	}
+
+	state, err := h.service.ResetCardProgress(r.Context(), userID, deckID, cardID)
+	if err != nil {
+		h.handleServiceError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, state)
 }
 
 func (h *Handler) getDueCards(w http.ResponseWriter, r *http.Request) {

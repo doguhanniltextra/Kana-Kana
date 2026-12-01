@@ -73,8 +73,22 @@ type CreateDeckRequest struct {
 	IsPublic    bool    `json:"is_public"`
 }
 
+// UpdateDeckRequest is the input payload for updating a deck.
+type UpdateDeckRequest struct {
+	Name        string  `json:"name"`
+	Description *string `json:"description,omitempty"`
+	IsPublic    bool    `json:"is_public"`
+}
+
 // CreateCardRequest is the input payload for adding a card to a deck.
 type CreateCardRequest struct {
+	Front    string  `json:"front"`
+	Back     string  `json:"back"`
+	MediaURL *string `json:"media_url,omitempty"`
+}
+
+// UpdateCardRequest is the input payload for updating an existing card.
+type UpdateCardRequest struct {
 	Front    string  `json:"front"`
 	Back     string  `json:"back"`
 	MediaURL *string `json:"media_url,omitempty"`

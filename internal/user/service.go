@@ -165,6 +165,15 @@ func (s *Service) UpdateProfile(ctx context.Context, userID uuid.UUID, params Up
 	return s.repo.UpdatePreferences(ctx, userID, params)
 }
 
+// UpdateFCMToken stores the user's device FCM registration token for push reminders.
+func (s *Service) UpdateFCMToken(ctx context.Context, userID uuid.UUID, fcmToken string) error {
+	fcmToken = strings.TrimSpace(fcmToken)
+	if fcmToken == "" {
+		return ErrInvalidFCMToken
+	}
+	return s.repo.UpdateFCMToken(ctx, userID, fcmToken)
+}
+
 func (s *Service) issueTokenPair(ctx context.Context, userID uuid.UUID) (*TokenPair, error) {
 	accessToken, err := s.tokenManager.GenerateAccessToken(userID, s.accessTTL)
 	if err != nil {

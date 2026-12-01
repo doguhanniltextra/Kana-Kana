@@ -32,6 +32,7 @@ func (h *Handler) RegisterRoutes(r chi.Router) {
 		protected.Use(AuthMiddleware(h.tokenManager))
 		protected.Get(EndpointMe, h.getMe)
 		protected.Put(EndpointMe, h.updateMe)
+		protected.Put(EndpointMeFCMToken, h.updateFCMToken)
 	})
 }
 
@@ -125,6 +126,27 @@ func (h *Handler) updateMe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, u)
 }
 
+func (h *Handler) updateFCMToken(w http.ResponseWriter, r *http.Request) {
+	userID, ok := UserIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	var req updateFCMTokenRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	if err := h.service.UpdateFCMToken(r.Context(), userID, req.FCMToken); err != nil {
+		h.handleServiceError(w, err)
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (h *Handler) handleServiceError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrInvalidGoogleToken),
@@ -137,7 +159,8 @@ func (h *Handler) handleServiceError(w http.ResponseWriter, err error) {
 		errors.Is(err, ErrInvalidNotifyHour),
 		errors.Is(err, ErrInvalidTargetJLPT),
 		errors.Is(err, ErrInvalidDailyCards),
-		errors.Is(err, ErrInvalidDisplayName):
+		errors.Is(err, ErrInvalidDisplayName),
+		errors.Is(err, ErrInvalidFCMToken):
 		writeError(w, http.StatusBadRequest, err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, "internal server error")
