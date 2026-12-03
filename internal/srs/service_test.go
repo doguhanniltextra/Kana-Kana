@@ -19,6 +19,14 @@ type mockSRSRepo struct {
 	dailyNewLimit map[uuid.UUID]int
 	outboxEvents  []string
 	dbFallbackCnt int
+	dailyLimitErr error
+	dueErr        error
+	byIDsErr      error
+	byIDsCalls    int
+	stateErr      error
+	updateErr     error
+	cacheIDs      []uuid.UUID
+	cacheOverride []CardWithState
 }
 
 func newMockSRSRepo() *mockSRSRepo {
@@ -149,6 +157,9 @@ func (m *mockSRSRepo) DeleteCard(_ context.Context, deckID, cardID uuid.UUID) er
 }
 
 func (m *mockSRSRepo) GetDailyNewCardLimit(_ context.Context, userID uuid.UUID) (int, error) {
+	if m.dailyLimitErr != nil {
+		return 0, m.dailyLimitErr
+	}
 	if limit, ok := m.dailyNewLimit[userID]; ok {
 		return limit, nil
 	}
@@ -157,6 +168,9 @@ func (m *mockSRSRepo) GetDailyNewCardLimit(_ context.Context, userID uuid.UUID) 
 
 func (m *mockSRSRepo) GetDueCardsFromDB(_ context.Context, userID uuid.UUID, now time.Time, limit int) ([]CardWithState, error) {
 	m.dbFallbackCnt++
+	if m.dueErr != nil {
+		return nil, m.dueErr
+	}
 	var res []CardWithState
 	for cid, cs := range m.states {
 		if cs.UserID == userID && !cs.DueAt.After(now) {
@@ -172,6 +186,13 @@ func (m *mockSRSRepo) GetDueCardsFromDB(_ context.Context, userID uuid.UUID, now
 }
 
 func (m *mockSRSRepo) GetCardsWithStateByIDs(_ context.Context, userID uuid.UUID, cardIDs []uuid.UUID) ([]CardWithState, error) {
+	m.byIDsCalls++
+	if m.byIDsErr != nil {
+		return nil, m.byIDsErr
+	}
+	if m.cacheOverride != nil {
+		return m.cacheOverride, nil
+	}
 	var res []CardWithState
 	for _, cid := range cardIDs {
 		cs, ok := m.states[cid]
@@ -186,6 +207,9 @@ func (m *mockSRSRepo) GetCardsWithStateByIDs(_ context.Context, userID uuid.UUID
 }
 
 func (m *mockSRSRepo) GetCardState(_ context.Context, userID, cardID uuid.UUID) (*CardState, error) {
+	if m.stateErr != nil {
+		return nil, m.stateErr
+	}
 	cs, ok := m.states[cardID]
 	if !ok || cs.UserID != userID {
 		return nil, ErrCardNotFound
@@ -215,6 +239,9 @@ func (m *mockSRSRepo) ResetCardState(_ context.Context, userID, deckID, cardID u
 }
 
 func (m *mockSRSRepo) UpdateCardStateAndEnqueueOutbox(_ context.Context, state CardState, eventType string, _ []byte) (*CardState, error) {
+	if m.updateErr != nil {
+		return nil, m.updateErr
+	}
 	cs, ok := m.states[state.CardID]
 	if !ok || cs.UserID != state.UserID {
 		return nil, ErrCardNotFound
@@ -227,11 +254,14 @@ func (m *mockSRSRepo) UpdateCardStateAndEnqueueOutbox(_ context.Context, state C
 }
 
 type mockDueQueue struct {
-	items   map[uuid.UUID]time.Time
-	removed []uuid.UUID
-	popErr  error
-	pushed  int
-	batched int
+	items    map[uuid.UUID]time.Time
+	removed  []uuid.UUID
+	popErr   error
+	pushed   int
+	batched  int
+	pushErr  error
+	batchErr error
+	popIDs   []uuid.UUID
 }
 
 func newMockDueQueue() *mockDueQueue {
@@ -240,12 +270,18 @@ func newMockDueQueue() *mockDueQueue {
 
 func (q *mockDueQueue) Push(_ context.Context, _, cardID uuid.UUID, dueAt time.Time) error {
 	q.pushed++
+	if q.pushErr != nil {
+		return q.pushErr
+	}
 	q.items[cardID] = dueAt
 	return nil
 }
 
 func (q *mockDueQueue) PushBatch(_ context.Context, _ uuid.UUID, items []DueItem) error {
 	q.batched++
+	if q.batchErr != nil {
+		return q.batchErr
+	}
 	for _, item := range items {
 		q.items[item.CardID] = item.DueAt
 	}
@@ -255,6 +291,9 @@ func (q *mockDueQueue) PushBatch(_ context.Context, _ uuid.UUID, items []DueItem
 func (q *mockDueQueue) PopDue(_ context.Context, _ uuid.UUID, now time.Time, limit int64) ([]uuid.UUID, error) {
 	if q.popErr != nil {
 		return nil, q.popErr
+	}
+	if q.popIDs != nil {
+		return q.popIDs, nil
 	}
 	var ids []uuid.UUID
 	for cid, due := range q.items {
@@ -335,6 +374,8 @@ func TestCardCRUD_AndQueueSync(t *testing.T) {
 
 	_, err = svc.AddCard(context.Background(), other, deck.ID, CreateCardRequest{Front: "a", Back: "b"})
 	assert.ErrorIs(t, err, ErrForbidden)
+	_, err = svc.AddCard(context.Background(), owner, uuid.New(), CreateCardRequest{Front: "a", Back: "b"})
+	assert.ErrorIs(t, err, ErrDeckNotFound)
 
 	_, err = svc.AddCard(context.Background(), owner, deck.ID, CreateCardRequest{Front: "  ", Back: "b"})
 	assert.ErrorIs(t, err, ErrInvalidCardContent)
@@ -351,6 +392,25 @@ func TestCardCRUD_AndQueueSync(t *testing.T) {
 	require.NoError(t, svc.DeleteCard(context.Background(), owner, deck.ID, card.ID))
 	assert.Equal(t, []uuid.UUID{card.ID}, queue.removed)
 	assert.ErrorIs(t, svc.DeleteCard(context.Background(), owner, deck.ID, card.ID), ErrCardNotFound)
+}
+
+func TestQueueWriteFailuresKeepDatabaseAsSourceOfTruth(t *testing.T) {
+	repo, queue := newMockSRSRepo(), newMockDueQueue()
+	owner := uuid.New()
+	deck, err := repo.CreateDeck(context.Background(), owner, CreateDeckRequest{Name: "queue failure"})
+	require.NoError(t, err)
+	queue.pushErr = errors.New("redis unavailable")
+	svc := NewService(repo, queue, fsrs.NewScheduler(0.9))
+	card, err := svc.AddCard(context.Background(), owner, deck.ID, CreateCardRequest{Front: "front", Back: "back"})
+	require.NoError(t, err)
+	assert.NotNil(t, repo.states[card.ID])
+	assert.Equal(t, 1, queue.pushed)
+
+	queue.pushErr = errors.New("redis unavailable")
+	_, err = svc.ProcessReview(context.Background(), owner, SubmitReviewRequest{CardID: card.ID, Rating: int(fsrs.Good)})
+	require.NoError(t, err)
+	assert.Equal(t, 1, repo.states[card.ID].Reps)
+	assert.Equal(t, []string{eventReviewDone}, repo.outboxEvents)
 }
 
 func TestGetDueCards_RedisHitMissAndDailyNewLimit(t *testing.T) {
@@ -397,6 +457,59 @@ func TestGetDueCards_RedisHitMissAndDailyNewLimit(t *testing.T) {
 	assert.Equal(t, 2, repo.dbFallbackCnt)
 }
 
+func TestGetDueCards_CacheStaleIDsAndFallbackErrorBoundaries(t *testing.T) {
+	repo, queue := newMockSRSRepo(), newMockDueQueue()
+	svc := NewService(repo, queue, fsrs.NewScheduler(0.9))
+	userID := uuid.New()
+	queue.popIDs = []uuid.UUID{uuid.New(), uuid.New()}
+	repo.cacheOverride = []CardWithState{{Card: Card{ID: uuid.New()}, CardState: CardState{State: int16(fsrs.StateReview)}}}
+	items, err := svc.GetDueCards(context.Background(), userID, 10)
+	require.NoError(t, err)
+	assert.Len(t, items, 1)
+	assert.Equal(t, 1, repo.byIDsCalls)
+	assert.Zero(t, repo.dbFallbackCnt)
+	assert.Zero(t, queue.batched)
+
+	queue.popIDs = nil
+	repo.cacheOverride = nil
+	repo.dueErr = errors.New("database unavailable")
+	items, err = svc.GetDueCards(context.Background(), userID, 10)
+	assert.Nil(t, items)
+	assert.ErrorIs(t, err, repo.dueErr)
+	assert.Zero(t, queue.batched)
+}
+
+var errScheduleFailed = errors.New("scheduler failed")
+
+type failingScheduler struct{}
+
+func (failingScheduler) Schedule(fsrs.Card, fsrs.Rating, time.Time) (fsrs.Card, error) {
+	return fsrs.Card{}, errScheduleFailed
+}
+func (failingScheduler) OptimalInterval(fsrs.Card, float64) time.Duration { return time.Hour }
+
+func TestProcessReview_FailuresDoNotWritePartialReview(t *testing.T) {
+	repo, queue := newMockSRSRepo(), newMockDueQueue()
+	userID, cardID := uuid.New(), uuid.New()
+	repo.states[cardID] = &CardState{ID: uuid.New(), UserID: userID, CardID: cardID, State: int16(fsrs.StateNew)}
+	progress := &mockProgress{}
+	svc := NewService(repo, queue, failingScheduler{})
+	svc.SetReviewProgress(progress)
+	_, err := svc.ProcessReview(context.Background(), userID, SubmitReviewRequest{CardID: cardID, Rating: int(fsrs.Good)})
+	assert.ErrorIs(t, err, errScheduleFailed)
+	assert.Empty(t, repo.outboxEvents)
+	assert.Zero(t, queue.pushed)
+	assert.Zero(t, progress.streakCalls)
+
+	repo.updateErr = errors.New("transaction failed")
+	svc = NewService(repo, queue, fsrs.NewScheduler(0.9))
+	svc.SetReviewProgress(progress)
+	_, err = svc.ProcessReview(context.Background(), userID, SubmitReviewRequest{CardID: cardID, Rating: int(fsrs.Good)})
+	assert.ErrorIs(t, err, repo.updateErr)
+	assert.Zero(t, queue.pushed)
+	assert.Zero(t, progress.streakCalls)
+}
+
 func TestProcessReview_UpdatesStateOutboxQueueAndProgress(t *testing.T) {
 	repo := newMockSRSRepo()
 	queue := newMockDueQueue()
@@ -427,7 +540,6 @@ func TestProcessReview_UpdatesStateOutboxQueueAndProgress(t *testing.T) {
 	assert.Equal(t, 1, prog.streakCalls)
 	assert.Positive(t, prog.xpAwarded)
 }
-
 
 func TestResetCardProgress(t *testing.T) {
 	repo := newMockSRSRepo()

@@ -52,7 +52,7 @@ func (s *FSRSScheduler) Schedule(card Card, rating Rating, now time.Time) (Card,
 
 // OptimalInterval estimates the duration until recall probability drops to targetRetention.
 func (s *FSRSScheduler) OptimalInterval(card Card, targetRetention float64) time.Duration {
-	if card.Stability <= 0 {
+	if card.Stability <= 0 || math.IsNaN(card.Stability) {
 		return 24 * time.Hour
 	}
 	if targetRetention <= 0 || targetRetention >= 1 {
@@ -61,8 +61,14 @@ func (s *FSRSScheduler) OptimalInterval(card Card, targetRetention float64) time
 
 	// FSRS power-law forgetting curve inverse: I(r, S) = (S / Factor) * (r^(1/Decay) - 1)
 	days := (card.Stability / s.engine.Factor) * (math.Pow(targetRetention, 1.0/s.engine.Decay) - 1.0)
-	if days < 1 {
+	if math.IsNaN(days) || days < 1 {
 		days = 1
+	}
+	// time.Duration stores nanoseconds in a signed int64. Bound the float before
+	// conversion so unusually large (or infinite) stability cannot wrap negative.
+	const maxWholeDurationDays = float64(math.MaxInt64 / int64(24*time.Hour))
+	if math.IsInf(days, 1) || days >= maxWholeDurationDays {
+		return time.Duration(math.MaxInt64)
 	}
 
 	return time.Duration(math.Round(days)) * 24 * time.Hour

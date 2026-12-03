@@ -3,6 +3,7 @@ package srs
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -15,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func setupSRSTestRouter(t *testing.T) (chi.Router, *user.TokenManager) {
+func setupSRSTestRouter(t *testing.T) (chi.Router, *user.TokenManager, *mockSRSRepo) {
 	t.Helper()
 	repo := newMockSRSRepo()
 	queue := newMockDueQueue()
@@ -27,7 +28,7 @@ func setupSRSTestRouter(t *testing.T) (chi.Router, *user.TokenManager) {
 	h := NewHandler(svc, tm)
 	r := chi.NewRouter()
 	r.Route("/v1", h.RegisterRoutes)
-	return r, tm
+	return r, tm, repo
 }
 
 func performSRSRequest(r http.Handler, method, path string, body any, token string) *httptest.ResponseRecorder {
@@ -46,7 +47,7 @@ func performSRSRequest(r http.Handler, method, path string, body any, token stri
 }
 
 func TestSRSHandlers_CRUDAndStudyFlow(t *testing.T) {
-	r, tm := setupSRSTestRouter(t)
+	r, tm, _ := setupSRSTestRouter(t)
 	userID := uuid.New()
 	otherID := uuid.New()
 
@@ -57,6 +58,8 @@ func TestSRSHandlers_CRUDAndStudyFlow(t *testing.T) {
 
 	// Unauthenticated request rejected.
 	rec := performSRSRequest(r, http.MethodGet, "/v1"+EndpointDecks, nil, "")
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	rec = performSRSRequest(r, http.MethodGet, "/v1"+EndpointDecks, nil, "not-a-valid-token")
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 
 	// Create deck (validation error + success).
@@ -123,9 +126,8 @@ func TestSRSHandlers_CRUDAndStudyFlow(t *testing.T) {
 	assert.Equal(t, http.StatusNoContent, rec.Code)
 }
 
-
 func TestSRSHandlers_ResetCardProgress(t *testing.T) {
-	r, tm := setupSRSTestRouter(t)
+	r, tm, _ := setupSRSTestRouter(t)
 	ownerID := uuid.New()
 	otherID := uuid.New()
 
@@ -172,4 +174,26 @@ func TestSRSHandlers_ResetCardProgress(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &state))
 	assert.Equal(t, int16(0), state.State)
 	assert.Equal(t, 0, state.Reps)
+}
+
+func TestSRSHandlers_ValidationEmptyDueAndInternalErrorRedaction(t *testing.T) {
+	r, tm, repo := setupSRSTestRouter(t)
+	userID := uuid.New()
+	token, err := tm.GenerateAccessToken(userID, 900*1e9)
+	require.NoError(t, err)
+
+	rec := performSRSRequest(r, http.MethodPost, "/v1"+EndpointDecks, []byte("not-json"), token)
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	rec = performSRSRequest(r, http.MethodPost, "/v1/decks/not-a-uuid/cards", CreateCardRequest{Front: "a", Back: "b"}, token)
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	rec = performSRSRequest(r, http.MethodGet, "/v1"+EndpointStudyDue, nil, token)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.JSONEq(t, "[]", rec.Body.String())
+
+	secretErr := errors.New("postgres password leaked")
+	repo.dueErr = secretErr
+	rec = performSRSRequest(r, http.MethodGet, "/v1"+EndpointStudyDue, nil, token)
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.NotContains(t, rec.Body.String(), secretErr.Error())
+	assert.Contains(t, rec.Body.String(), "internal server error")
 }
