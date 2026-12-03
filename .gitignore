@@ -2,8 +2,15 @@
 .agents/
 .agents/*
 .env
+.env.*
+!.env.example
+!**/.env.example
+node_modules/
+.expo/
+dist/
+web-build/
 client_secret*.json
 actions-runner/
 data/
 data/
-expo/
+
