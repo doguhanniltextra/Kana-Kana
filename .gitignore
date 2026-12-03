@@ -6,3 +6,4 @@ client_secret*.json
 actions-runner/
 data/
 data/
+expo/

@@ -70,33 +70,206 @@ go run ./cmd/importer --source meilisearch
 
 ## API endpoints
 
-| Method | Path | Auth | Description |
-|---|---|---|---|
-| `GET` | `/health` | No | Checks PostgreSQL and Redis connectivity |
-| `POST` | `/v1/auth/google` | No | Exchanges a Google `id_token` for access/refresh tokens |
-| `POST` | `/v1/auth/refresh` | No | Rotates refresh token and returns a new token pair |
-| `DELETE` | `/v1/auth/logout` | No | Revokes a refresh token |
-| `GET` | `/v1/me` | Yes | Returns the authenticated user profile |
-| `PUT` | `/v1/me` | Yes | Updates display name, timezone, JLPT target, and notification settings |
-| `PUT` | `/v1/me/fcm-token` | Yes | Registers or updates the user's FCM device token |
-| `GET` | `/v1/me/stats` | Yes | Returns XP, streak, total/due/learned card counts |
-| `GET` | `/v1/me/streak` | Yes | Returns current and longest streak |
-| `GET` | `/v1/leaderboard/weekly` | Yes | Returns weekly top 100, user rank, and neighbors |
-| `POST` | `/v1/decks` | Yes | Creates a deck |
-| `GET` | `/v1/decks` | Yes | Lists the user's decks |
-| `PUT` | `/v1/decks/{deckID}` | Yes | Updates a deck |
-| `DELETE` | `/v1/decks/{deckID}` | Yes | Deletes a deck and removes its cards from the due queue |
-| `POST` | `/v1/decks/{deckID}/cards` | Yes | Adds a card to a deck |
-| `GET` | `/v1/decks/{deckID}/cards` | Yes | Lists cards in a deck |
-| `PUT` | `/v1/decks/{deckID}/cards/{cardID}` | Yes | Updates a card |
-| `DELETE` | `/v1/decks/{deckID}/cards/{cardID}` | Yes | Deletes a card and removes it from the due queue |
-| `POST` | `/v1/decks/{deckID}/cards/{cardID}/reset` | Yes | Resets a card's FSRS state to New |
-| `GET` | `/v1/study/due` | Yes | Returns due review cards and capped new cards |
-| `POST` | `/v1/study/review` | Yes | Submits a review (`rating` 1-4), updates FSRS state, streak, and XP |
-| `GET` | `/v1/dictionary/search` | No | Searches dictionary entries (`q`, `jlpt`, `common`, `limit`) |
-| `GET` | `/v1/dictionary/{entryID}` | No | Fetches a dictionary entry by UUID |
-| `GET` | `/v1/kanji/{character}` | No | Fetches KANJIDIC2 details for a single kanji character |
-| `POST` | `/v1/analyze` | Yes | Tokenizes Japanese text with furigana, JLPT breakdown, and known status |
+Base URL: `http://localhost:8080`
+
+Protected routes require:
+
+```http
+Authorization: Bearer <access_token>
+```
+
+Error responses use:
+
+```json
+{ "error": "message" }
+```
+
+### Health
+
+- **`GET /health`** — Checks PostgreSQL and Redis connectivity.
+  - `200 OK` (or `503 Service Unavailable` when degraded):
+    ```json
+    { "status": "ok", "db": "ok", "redis": "ok" }
+    ```
+
+### Auth
+
+- **`POST /v1/auth/google`** — Verifies a Google `id_token` and creates or links the user.
+  - Request:
+    ```json
+    { "id_token": "<google_id_token>" }
+    ```
+  - Response (`200 OK`):
+    ```json
+    {
+      "user": {
+        "id": "uuid",
+        "email": "user@example.com",
+        "display_name": "Doguhan",
+        "avatar_url": "https://...",
+        "timezone": "UTC",
+        "target_jlpt": 5,
+        "daily_new_cards": 20,
+        "notify_enabled": false,
+        "notify_hour": 20,
+        "created_at": "2026-12-01T10:00:00Z",
+        "updated_at": "2026-12-01T10:00:00Z"
+      },
+      "access_token": "v4.local....",
+      "refresh_token": "hex...",
+      "expires_in": 900
+    }
+    ```
+  - Errors: `400` invalid JSON, `401` invalid Google token.
+
+- **`POST /v1/auth/refresh`** — Rotates a refresh token and returns a new token pair.
+  - Request:
+    ```json
+    { "refresh_token": "<refresh_token>" }
+    ```
+  - Response (`200 OK`): `{ "access_token", "refresh_token", "expires_in" }`
+  - Errors: `400` invalid JSON, `401` invalid or expired token.
+
+- **`DELETE /v1/auth/logout`** — Revokes a refresh token.
+  - Request:
+    ```json
+    { "refresh_token": "<refresh_token>" }
+    ```
+  - Response: `204 No Content`
+
+### User Profile, Stats & Leaderboard (Auth required)
+
+- **`GET /v1/me`** — Returns the authenticated user's profile (`200 OK`).
+
+- **`PUT /v1/me`** — Updates profile and learning/notification preferences (`200 OK`).
+  - Request (all fields validated; `timezone` must be IANA, `target_jlpt` 1-5 or `null`, `daily_new_cards` 1-200, `notify_hour` 0-23):
+    ```json
+    {
+      "display_name": "Doguhan",
+      "timezone": "Europe/Istanbul",
+      "target_jlpt": 4,
+      "daily_new_cards": 20,
+      "notify_enabled": true,
+      "notify_hour": 20
+    }
+    ```
+
+- **`PUT /v1/me/fcm-token`** — Registers or updates the device's Firebase Cloud Messaging token.
+  - Request:
+    ```json
+    { "fcm_token": "<device_fcm_token>" }
+    ```
+  - Response: `204 No Content` (`400` if empty).
+
+- **`GET /v1/me/stats`** — Returns XP, streak, and card progress counts (`200 OK`).
+  - Response:
+    ```json
+    {
+      "total_xp": 420,
+      "current_streak": 7,
+      "longest_streak": 14,
+      "last_review_at": "2026-12-01T18:00:00Z",
+      "total_cards": 50,
+      "due_cards": 12,
+      "learned_cards": 30
+    }
+    ```
+
+- **`GET /v1/me/streak`** — Returns current and longest streak (`200 OK`).
+  - Response:
+    ```json
+    { "current": 7, "longest": 14, "last_review_at": "2026-12-01T18:00:00Z" }
+    ```
+
+- **`GET /v1/leaderboard/weekly`** — Returns the current ISO week's top 100 users, caller rank, and nearby users (`200 OK`).
+  - Response:
+    ```json
+    {
+      "week": "2026-W49",
+      "top100": [{ "user_id": "uuid", "display_name": "Doguhan", "xp": 420, "rank": 1 }],
+      "my_rank": { "rank": 1, "xp": 420 },
+      "neighbors": [{ "user_id": "uuid", "display_name": "Doguhan", "xp": 420, "rank": 1 }]
+    }
+    ```
+
+### Decks & Cards (Auth required)
+
+- **`POST /v1/decks`** — Creates a deck (`201 Created`).
+  - Request: `{ "name": "JLPT N5", "description": "Core vocab", "is_public": false }` (`description` optional).
+
+- **`GET /v1/decks`** — Lists the authenticated user's decks (`200 OK`).
+
+- **`PUT /v1/decks/{deckID}`** — Updates a deck owned by the user (`200 OK`, `403` if not owner, `404` if missing).
+  - Request: `{ "name": "JLPT N5", "description": "Updated", "is_public": true }`
+
+- **`DELETE /v1/decks/{deckID}`** — Deletes a deck and removes its cards from the Redis due queue (`204 No Content`).
+
+- **`POST /v1/decks/{deckID}/cards`** — Adds a card to a deck (`201 Created`).
+  - Request: `{ "front": "食べる", "back": "to eat (たべる)", "media_url": null }` (`media_url` optional).
+
+- **`GET /v1/decks/{deckID}/cards`** — Lists cards in a deck if owned by the user or `is_public` (`200 OK`).
+
+- **`PUT /v1/decks/{deckID}/cards/{cardID}`** — Updates a card in a deck owned by the user (`200 OK`).
+  - Request: `{ "front": "食べる", "back": "to eat", "media_url": null }`
+
+- **`DELETE /v1/decks/{deckID}/cards/{cardID}`** — Deletes a card and removes it from the Redis due queue (`204 No Content`).
+
+- **`POST /v1/decks/{deckID}/cards/{cardID}/reset`** — Resets a card's FSRS state back to New (`state=0`, `reps=0`, `lapses=0`) and re-enqueues it (`200 OK`).
+
+### Study & FSRS Review (Auth required)
+
+- **`GET /v1/study/due`** — Returns due review cards plus new cards capped by the user's `daily_new_cards` setting (`200 OK`).
+  - Query params: `limit` (optional, default `50`, max `200`).
+  - Response: array of `{ id, deck_id, front, back, media_url, created_at, updated_at, card_state: { id, user_id, card_id, stability, difficulty, state, due_at, reps, lapses, last_review, updated_at } }`.
+
+- **`POST /v1/study/review`** — Submits a card review, updates FSRS scheduling, enqueues an outbox event, and updates streak/XP (`200 OK`).
+  - Request (`rating`: `1=Again`, `2=Hard`, `3=Good`, `4=Easy`; `reviewed_at` optional RFC3339):
+    ```json
+    {
+      "card_id": "uuid",
+      "rating": 3,
+      "duration_ms": 2400,
+      "reviewed_at": "2026-12-01T18:00:00Z"
+    }
+    ```
+  - Response (`200 OK`): `{ "card_state": { ... }, "next_due": "2026-12-05T18:00:00Z" }`
+
+### Dictionary, Kanji & Text Analysis
+
+- **`GET /v1/dictionary/search`** (No auth) — Searches JMdict entries in Meilisearch (with Latin romaji-to-kana normalization).
+  - Query params: `q` (required), `jlpt` (`1`-`5`, optional), `common` (`true`/`false`, optional), `limit` (optional, default `20`, max `100`).
+  - Response (`200 OK`): `{ "hits": [...], "query": "taberu", "total_hits": 12, "limit": 20 }`
+
+- **`GET /v1/dictionary/{entryID}`** (No auth) — Returns a single dictionary entry by UUID (`200 OK`, `404` if missing).
+
+- **`GET /v1/kanji/{character}`** (No auth) — Returns KANJIDIC2 details for a single kanji character (`200 OK`, `400` if not 1 character, `404` if missing).
+  - Response (`200 OK`): `{ "id": "uuid", "character": "食", "meanings": ["eat", "food"], "on_readings": ["ショク", "ジキ"], "kun_readings": ["く.う", "た.べる"], "jlpt_level": 5, "stroke_count": 9, "grade": 2 }`
+
+- **`POST /v1/analyze`** (Auth required) — Tokenizes Japanese text with `kagome`, attaches furigana, romaji, dictionary IDs, JLPT breakdown, and whether the user already knows each word.
+  - Request:
+    ```json
+    { "text": "今日は学校に行きました。" }
+    ```
+  - Response (`200 OK`):
+    ```json
+    {
+      "tokens": [
+        {
+          "surface": "今日",
+          "reading": "きょう",
+          "romaji": "kyou",
+          "base_form": "今日",
+          "pos": "名詞",
+          "jlpt": 5,
+          "dict_entry_id": "uuid",
+          "known": true,
+          "furigana": "今日[きょう]"
+        }
+      ],
+      "unknown_count": 2,
+      "jlpt_breakdown": { "N5": 3, "unknown": 4 }
+    }
+    ```
 
 ## Tests
 
