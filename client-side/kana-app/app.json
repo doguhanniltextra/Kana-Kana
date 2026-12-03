@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "kana-app-tmp",
-    "slug": "kana-app-tmp",
+    "name": "kana-kana",
+    "slug": "kana-kana",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
