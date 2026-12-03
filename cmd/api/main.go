@@ -117,6 +117,7 @@ func main() {
 	router.Use(middleware.Logger)
 	router.Use(middleware.Recoverer)
 	router.Use(middleware.Timeout(30 * time.Second))
+	router.Use(corsMiddleware)
 
 	router.Get("/health", healthHandler(pool, rdb))
 	router.Route("/v1", func(r chi.Router) {
@@ -239,4 +240,17 @@ func healthHandler(pool *pgxpool.Pool, rdb *redis.Client) http.HandlerFunc {
 			"redis":  redisStatus,
 		})
 	}
+}
+
+func corsMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
